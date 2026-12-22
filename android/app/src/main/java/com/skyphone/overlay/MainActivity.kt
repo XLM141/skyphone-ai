@@ -15,6 +15,9 @@ import android.provider.Settings
 import android.view.*
 import android.view.ViewGroup.LayoutParams.*
 import android.widget.*
+import com.skyphone.overlay.agent.AgentService
+import com.skyphone.overlay.agent.AiConfig
+import com.skyphone.overlay.agent.RootShell
 import com.skyphone.overlay.input.SkyAccessibilityService
 import com.skyphone.overlay.net.AuthManager
 import com.skyphone.overlay.net.FastestAccess
@@ -24,7 +27,7 @@ import com.skyphone.overlay.ui.*
 import com.skyphone.overlay.webrtc.SkydiveRtcClient
 import kotlinx.coroutines.*
 
-enum class Page { HOME, GUIDE, SETTINGS, ACCOUNT, NETWORK, TOOLS, LOG }
+enum class Page { HOME, GUIDE, SETTINGS, ACCOUNT, NETWORK, TOOLS, LOG, AI }
 
 class MainActivity : Activity() {
     companion object {
@@ -35,6 +38,7 @@ class MainActivity : Activity() {
 
     val prefs by lazy { getSharedPreferences("skyphone_prefs", MODE_PRIVATE) }
     private val scope = CoroutineScope(SupervisorJob() + Dispatchers.Main.immediate)
+    val uiScope get() = scope
     private val fastest = FastestPrompt(this, scope)
     private var receipt: String? = null
     private lateinit var frame: FrameLayout
@@ -91,6 +95,13 @@ class MainActivity : Activity() {
         scope.launch {
             OverlayService.changes.collect {
                 if (resumed && page == Page.HOME && rendered != step()) show(Page.HOME)
+            }
+        }
+        scope.launch {
+            AgentService.state.collect {
+                if (resumed && page == Page.HOME && prefs.getBoolean("agent_mode", true) && currentFocus !is EditText) {
+                    show(Page.HOME)
+                }
             }
         }
     }
@@ -280,7 +291,7 @@ class MainActivity : Activity() {
         page = target
         frame.removeCallbacks(refresh)
         if (resumed && page == Page.HOME) frame.postDelayed(refresh, 500)
-        if (page in setOf(Page.NETWORK, Page.LOG, Page.ACCOUNT)) {
+        if (page in setOf(Page.NETWORK, Page.LOG, Page.ACCOUNT, Page.AI)) {
             window.addFlags(WindowManager.LayoutParams.FLAG_SECURE)
         } else window.clearFlags(WindowManager.LayoutParams.FLAG_SECURE)
         val content = when (target) {
@@ -315,10 +326,34 @@ class MainActivity : Activity() {
         val current = step()
         rendered = current
         val fast = fastest.selected
+        val agentMode = prefs.getBoolean("agent_mode", true)
         put(stack(false).apply {
-            put(label("Skyphone", 22, bold = true).apply { gravity = Gravity.START }, w = 0, weight = 1f)
+            put(label("Skyphone AI", 22, bold = true).apply { gravity = Gravity.START }, w = 0, weight = 1f)
             put(icon(Glyph.SETTINGS, "设置", soft) { show(Page.SETTINGS) }, w = dp(48), h = dp(48))
         })
+        // Mode switcher: DeepSeek / General AI vs original ChatGPT Skydive
+        put(stack(false).apply {
+            background = shape(soft, 28)
+            setPadding(dp(4), dp(4), dp(4), dp(4))
+            for ((labelText, isAgent) in listOf("DeepSeek / 通用 AI" to true, "ChatGPT 原版" to false)) {
+                val selected = agentMode == isAgent
+                val item = label(labelText, 14, if (selected) ink else muted, selected).apply {
+                    isSelected = selected
+                    action(if (selected) paper else android.graphics.Color.TRANSPARENT) {
+                        if (!selected) {
+                            prefs.edit().putBoolean("agent_mode", isAgent).apply()
+                            show(Page.HOME)
+                        }
+                    }
+                    if (selected) elevation = dp(1).toFloat()
+                }
+                put(item, w = 0, weight = 1f)
+            }
+        }, top = 10, w = minOf(dp(300), dp(resources.configuration.screenWidthDp - 48)))
+        if (agentMode) {
+            agentHome()
+            return@apply
+        }
         val heading = label(current.title, if (wide) 24 else 30, bold = true).apply {
             accessibilityLiveRegion = View.ACCESSIBILITY_LIVE_REGION_POLITE
             isAccessibilityHeading = true
@@ -397,6 +432,127 @@ class MainActivity : Activity() {
             put(identity)
             put(View(context), h = dp(36), weight = 1.15f)
             put(controls)
+        }
+    }
+
+    private fun LinearLayout.agentHome() {
+        gravity = Gravity.TOP or Gravity.CENTER_HORIZONTAL
+        val cfg = AiConfig.load(this@MainActivity)
+        val st = AgentService.state.value
+        val hasAccess = SkyAccessibilityService.instance != null
+        val micOk = hasMic()
+
+        // API status card
+        put(stack().apply {
+            background = shape(soft, 16)
+            setPadding(dp(14), dp(12), dp(14), dp(12))
+            val title = if (cfg.configured) "当前模型：${cfg.model}" else "尚未配置 API Key"
+            val sub = if (cfg.configured) "${cfg.baseUrl}${if (cfg.vision) " · 可看图" else " · 纯文本"}" else "点击这里填写 DeepSeek 或其他 AI 接口"
+            put(label(title, 15, ink, bold = true).apply { gravity = Gravity.START })
+            put(label(sub, 13, muted).apply { gravity = Gravity.START }, 4)
+            action(soft, 16) { show(Page.AI) }
+        }, top = 14)
+
+        // Permissions / Root quick actions
+        if (!hasAccess || !micOk) {
+            put(stack().apply {
+                background = shape(soft, 16)
+                setPadding(dp(14), dp(12), dp(14), dp(12))
+                if (!hasAccess) {
+                    put(label("需要开启「Skyphone 操作助手」无障碍服务", 14, alert, bold = true).apply { gravity = Gravity.START })
+                    put(stack(false).apply {
+                        put(button("去系统开启", false) { open(Intent(Settings.ACTION_ACCESSIBILITY_SETTINGS)) }, w = 0, weight = 1f)
+                        put(View(context), w = dp(8), h = 1)
+                        put(button("Root 一键开启", true) {
+                            scope.launch {
+                                val ok = RootShell.enableAccessibility(this@MainActivity)
+                                toast(if (ok) "已通过 Root 开启无障碍" else "Root 授权失败")
+                                show(Page.HOME)
+                            }
+                        }, w = 0, weight = 1f)
+                    }, top = 8)
+                }
+                if (!micOk) {
+                    put(button("授权麦克风（语音指令）", false) {
+                        requestPermissions(arrayOf(Manifest.permission.RECORD_AUDIO), MIC)
+                    }, top = 8)
+                }
+            }, top = 10)
+        }
+
+        // Pending safety confirmation
+        st.pendingConfirm?.let { q ->
+            put(stack().apply {
+                background = shape(soft, 16, border = true)
+                setPadding(dp(14), dp(12), dp(14), dp(12))
+                put(label("安全确认", 15, alert, bold = true).apply { gravity = Gravity.START })
+                put(label(q, 14, ink).apply { gravity = Gravity.START }, 6)
+                put(stack(false).apply {
+                    put(button("拒绝并停止", false) { AgentService.instance?.resolveConfirm(false) }, w = 0, weight = 1f)
+                    put(View(context), w = dp(8), h = 1)
+                    put(button("允许这一次", true) { AgentService.instance?.resolveConfirm(true) }, w = 0, weight = 1f)
+                }, top = 10)
+            }, top = 10)
+        }
+
+        // Status & primary controls
+        put(label(st.status, 15, ink, bold = true).apply { gravity = Gravity.START }, top = 14)
+
+        put(stack(false).apply {
+            val bubbleLabel = if (st.serviceActive) "关闭悬浮球" else "开启悬浮球（随叫随到）"
+            put(button(bubbleLabel, !st.serviceActive) {
+                if (st.serviceActive) AgentService.start(this@MainActivity, AgentService.ACTION_STOP_SERVICE)
+                else AgentService.start(this@MainActivity, AgentService.ACTION_START)
+            }, w = 0, weight = 1f)
+            put(View(context), w = dp(8), h = 1)
+            if (st.running || st.listening) {
+                put(button("停止", true) { AgentService.start(this@MainActivity, AgentService.ACTION_STOP_TASK) }, w = 0, weight = 1f)
+            } else {
+                put(button("语音说话", true) {
+                    if (!hasMic()) requestPermissions(arrayOf(Manifest.permission.RECORD_AUDIO), MIC)
+                    else AgentService.start(this@MainActivity, AgentService.ACTION_VOICE)
+                }, w = 0, weight = 1f)
+            }
+        }, top = 10)
+
+        // Direct text command input
+        put(stack(false).apply {
+            val input = EditText(context).apply {
+                hint = "输入指令，如：打开微信 / 帮我看下通知"
+                setTextColor(ink)
+                setHintTextColor(muted)
+                textSize = 15f
+                background = shape(soft, 16)
+                setPadding(dp(12), dp(10), dp(12), dp(10))
+                setSingleLine()
+                imeOptions = android.view.inputmethod.EditorInfo.IME_ACTION_SEND
+                setOnEditorActionListener { _, actionId, _ ->
+                    if (actionId == android.view.inputmethod.EditorInfo.IME_ACTION_SEND) {
+                        val t = text.toString().trim()
+                        if (t.isNotEmpty()) {
+                            setText("")
+                            AgentService.start(this@MainActivity, AgentService.ACTION_RUN_TEXT, t)
+                        }
+                        true
+                    } else false
+                }
+            }
+            put(input, w = 0, weight = 1f)
+            put(View(context), w = dp(8), h = 1)
+            put(button("执行", true) {
+                val t = input.text.toString().trim()
+                if (t.isNotEmpty()) {
+                    input.setText("")
+                    AgentService.start(this@MainActivity, AgentService.ACTION_RUN_TEXT, t)
+                }
+            }, w = dp(76))
+        }, top = 10)
+
+        // Recent step & latency log
+        if (st.logs.isNotEmpty()) {
+            put(label(st.logs.takeLast(8).joinToString("\n"), 12, muted).apply {
+                gravity = Gravity.START
+            }, top = 12)
         }
     }
 

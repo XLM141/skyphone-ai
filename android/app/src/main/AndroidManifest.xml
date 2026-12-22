@@ -67,6 +67,22 @@
             android:foregroundServiceType="mediaProjection|microphone" />
 
         <service
+            android:name=".agent.AgentService"
+            android:exported="false"
+            android:foregroundServiceType="microphone" />
+
+        <service
+            android:name=".agent.AgentTileService"
+            android:icon="@drawable/mark"
+            android:label="@string/agent_tile_label"
+            android:exported="true"
+            android:permission="android.permission.BIND_QUICK_SETTINGS_TILE">
+            <intent-filter>
+                <action android:name="android.service.quicksettings.action.QS_TILE" />
+            </intent-filter>
+        </service>
+
+        <service
             android:name=".input.SkyAccessibilityService"
             android:label="@string/accessibility_service_label"
             android:exported="true"

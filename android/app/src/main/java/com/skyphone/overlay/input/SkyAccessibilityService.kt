@@ -42,9 +42,11 @@ class SkyAccessibilityService : AccessibilityService(), InputBackend {
         instance = this
         OverlayLog.i("AccessibilityService connected (canPerformGestures=true)")
         onConnectionChanged?.invoke(true)
+        com.skyphone.overlay.agent.AgentService.instance?.ensureOverlay()
     }
 
     override fun onAccessibilityEvent(event: AccessibilityEvent?) {
+        lastEventAt = SystemClock.elapsedRealtime()
         lastFocusedPackage = event?.packageName?.toString() ?: lastFocusedPackage
         if (event?.eventType == AccessibilityEvent.TYPE_WINDOW_STATE_CHANGED) {
             lastTextTarget = null
@@ -366,6 +368,11 @@ class SkyAccessibilityService : AccessibilityService(), InputBackend {
 
         @Volatile
         var lastFocusedPackage: String? = null
+            private set
+
+        /** elapsedRealtime of the latest accessibility event; used to detect when the UI has settled. */
+        @Volatile
+        var lastEventAt: Long = 0L
             private set
 
         @Volatile

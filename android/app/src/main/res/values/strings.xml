@@ -2,5 +2,7 @@
 <resources>
     <string name="app_name">Skyphone</string>
     <string name="accessibility_service_label">Skyphone 操作助手</string>
-    <string name="accessibility_service_description">用于在本机执行 Skydive 模型返回的点按、长按、滑动、返回/Home 与文字输入动作。</string>
+    <string name="accessibility_service_description">用于在本机执行 AI 返回的点按、长按、滑动、返回/Home 与文字输入动作，并读取当前界面的控件文字供 AI 判断。不会读取或修改你的文件。</string>
+    <string name="agent_app_name">Skyphone AI</string>
+    <string name="agent_tile_label">AI 说话</string>
 </resources>

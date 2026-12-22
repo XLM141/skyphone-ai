@@ -15,10 +15,13 @@ import android.widget.LinearLayout
 import com.skyphone.overlay.MainActivity
 import com.skyphone.overlay.OverlayLog
 import com.skyphone.overlay.Page
+import com.skyphone.overlay.agent.AiConfig
+import com.skyphone.overlay.agent.RootShell
 import com.skyphone.overlay.input.SkyAccessibilityService
 import com.skyphone.overlay.net.AuthManager
 import com.skyphone.overlay.net.SkydiveApi
 import com.skyphone.overlay.service.OverlayService
+import kotlinx.coroutines.launch
 
 private fun LinearLayout.section(title: String) {
     put(context.label(title, 15, context.muted).apply { gravity = Gravity.START }, 26)
@@ -65,6 +68,7 @@ private fun LinearLayout.field(title: String, placeholder: String, initial: Stri
 fun MainActivity.settingsPage(page: Page) = stack().apply {
     gravity = Gravity.TOP
     val title = when (page) {
+        Page.AI -> "AI 引擎与接口"
         Page.ACCOUNT -> "账号"
         Page.NETWORK -> "网络"
         Page.TOOLS -> "诊断与测试"
@@ -82,10 +86,13 @@ fun MainActivity.settingsPage(page: Page) = stack().apply {
         Account.IDENTITY -> "已登录"
         Account.READY -> "已连接"
     }
+    val aiCfg = AiConfig.load(this@settingsPage)
+    val aiLabel = if (aiCfg.configured) aiCfg.model else "未配置"
     when (page) {
         Page.SETTINGS -> {
             section("使用偏好")
-            row("账号", accountLabel) { show(Page.ACCOUNT) }
+            row("AI 引擎与接口", aiLabel) { show(Page.AI) }
+            row("账号（ChatGPT 原版）", accountLabel) { show(Page.ACCOUNT) }
             row("语音控制", if (OverlayService.status.active) "返回会话" else "开启") {
                 show(Page.HOME)
                 if (!OverlayService.status.active) beginVoice()
@@ -194,6 +201,79 @@ fun MainActivity.settingsPage(page: Page) = stack().apply {
                 }, 250)
             }
             row("最近日志") { show(Page.LOG) }
+        }
+        Page.AI -> {
+            var vision = aiCfg.vision
+            var humanize = aiCfg.humanize
+            var asrMode = aiCfg.asrMode
+
+            val baseUrl = field("API 地址（兼容 OpenAI 格式）", "https://api.deepseek.com", aiCfg.baseUrl)
+            val apiKey = field("API Key", "sk-...", aiCfg.apiKey).apply {
+                inputType = InputType.TYPE_CLASS_TEXT or InputType.TYPE_TEXT_VARIATION_PASSWORD
+            }
+            val model = field("模型名称", "deepseek-chat", aiCfg.model)
+
+            section("一键填入常用服务")
+            for (preset in AiConfig.PRESETS) {
+                row(preset.name, preset.model) {
+                    baseUrl.setText(preset.baseUrl)
+                    model.setText(preset.model)
+                    vision = preset.vision
+                    toast("已填入 ${preset.name}，填好 API Key 后点保存")
+                }
+            }
+
+            section("识屏与风控")
+            row("发送屏幕截图（仅限多模态模型）", if (vision) "开启" else "关闭") {
+                vision = !vision
+                toast(if (vision) "已开启截图（DeepSeek 纯文本不支持，请用 VL/GPT-4o/Gemini）" else "已关闭截图，仅发控件文字")
+            }
+            row("微信/敏感应用拟人防风控", if (humanize) "开启（推荐）" else "关闭") {
+                humanize = !humanize
+                toast(if (humanize) "已开启拟人点击与节奏控制" else "已关闭（全速点击）")
+            }
+
+            section("语音识别（ASR）")
+            row("识别方式", if (asrMode == AiConfig.ASR_CLOUD) "云端接口" else "系统本机") {
+                asrMode = if (asrMode == AiConfig.ASR_CLOUD) AiConfig.ASR_SYSTEM else AiConfig.ASR_CLOUD
+                toast(if (asrMode == AiConfig.ASR_CLOUD) "已切换为云端语音识别，请保存" else "已切换为系统语音识别，请保存")
+            }
+            val asrUrl = field("云端语音 API 地址（可选）", "https://api.siliconflow.cn/v1", aiCfg.asrBaseUrl)
+            val asrKey = field("云端语音 API Key（可选）", "sk-...", aiCfg.asrKey).apply {
+                inputType = InputType.TYPE_CLASS_TEXT or InputType.TYPE_TEXT_VARIATION_PASSWORD
+            }
+            val asrModel = field("云端语音模型（可选）", "FunAudioLLM/SenseVoiceSmall", aiCfg.asrModel)
+
+            put(button("保存配置", true) {
+                val next = aiCfg.copy(
+                    baseUrl = baseUrl.text.toString().trim(),
+                    apiKey = apiKey.text.toString().trim(),
+                    model = model.text.toString().trim(),
+                    vision = vision,
+                    asrMode = asrMode,
+                    asrBaseUrl = asrUrl.text.toString().trim(),
+                    asrKey = asrKey.text.toString().trim(),
+                    asrModel = asrModel.text.toString().trim(),
+                    humanize = humanize,
+                )
+                AiConfig.save(this@settingsPage, next)
+                toast("已保存 AI 配置")
+                back()
+            }, 24)
+
+            section("Root 辅助（仅改本应用权限与白名单，绝不读写文件）")
+            row("用 Root 开启无障碍服务") {
+                uiScope.launch {
+                    val ok = RootShell.enableAccessibility(this@settingsPage)
+                    toast(if (ok) "已通过 Root 开启无障碍" else "Root 授权失败或未 Root")
+                }
+            }
+            row("用 Root 加入省电白名单（随叫随到）") {
+                uiScope.launch {
+                    val ok = RootShell.whitelistBattery(this@settingsPage)
+                    toast(if (ok) "已加入电池白名单" else "Root 授权失败或未 Root")
+                }
+            }
         }
         Page.LOG -> put(label(OverlayLog.snapshot().takeLast(40).reversed().joinToString("\n\n")
             .ifBlank { "暂无记录" }, 15, muted).apply { gravity = Gravity.START }, 22)
